@@ -476,7 +476,10 @@ Two `create` paths respect a pending request. A supersede deletes the request
 for the release it cancels, since no later build binds that version. A retried
 cut that finds a partial cut of its own version (branch pushed, tag not) is
 refused while an `abandon-request/<version>` names that version, instead of
-re-cutting the number the queued abandon would then cancel.
+re-cutting the number the queued abandon would then cancel. A requested
+abandon of such a partial cut records `abandoned/<version>` at the branch head
+(an unrequested one still leaves an untagged number free), so the number is
+retired and a request that outlives the abandon can never bind a later cut.
 
 The guards below are about the tag, which is the only thing tying what
 production runs back to a commit, and about failing loudly when there is

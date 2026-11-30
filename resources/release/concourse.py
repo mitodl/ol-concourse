@@ -1509,6 +1509,13 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
                 "it. `/doof abandon` requests the release it sees in flight."
             )
             raise RuntimeError(msg)
+        if require_request and not tagged:
+            # A partial cut: _record_abandoned_version writes no tombstone for
+            # an untagged version, so check would offer this number again and
+            # a request that outlived this abandon would bind the new cut.
+            # Retiring the number makes a surviving request inert and keeps a
+            # re-run of this abandon a no-op.
+            _record_abandoned_partial_cut(repo_path, version, env=env)
         tag_kept = self._reached_production(version)
         head_sha = self._abandon_release(
             repo_path, version, env=env, delete_tag=not tag_kept
@@ -1542,9 +1549,9 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
         Someone asked to cancel this version while the partial branch was in
         flight; re-cutting the same version number here would hand that
         request a release nobody asked to abandon.  The cut is refused
-        instead.  The queued abandon then deletes the partial branch and
-        consumes the request; the number was never tagged, so a later cut may
-        reuse it, with no request left to bind it.
+        instead.  The queued abandon then deletes the partial branch, records
+        ``abandoned/<version>`` so the number is never offered again, and
+        consumes the request.
 
         :raises RuntimeError: If an abandon request names *version*.
         """
@@ -1556,8 +1563,8 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
             msg = (
                 f"Refusing to re-cut {version!r}: {branch_name} is a partial cut "
                 f"and {request} asks for it to be abandoned. Let the abandon "
-                "run (or delete the request tag if it is stale), then cut "
-                "the next version."
+                "run, which retires this number, then cut the next version. "
+                "If the request is stale, delete the tag and re-run this cut."
             )
             raise RuntimeError(msg)
         print(  # noqa: T201
@@ -1942,6 +1949,33 @@ def _record_abandoned_version(
     )
 
 
+def _record_abandoned_partial_cut(
+    repo_path: Path, version: str, *, env: dict[str, str]
+) -> None:
+    """Push ``abandoned/<version>`` at the head of an untagged ``releases/<version>``.
+
+    Used for a requested abandon of a partial cut, whose number
+    :func:`_record_abandoned_version` would leave free.  Does nothing when
+    already recorded.  A failed push raises, before anything is deleted.
+    """
+    tombstone = f"{ABANDONED_TAG_PREFIX}{version}"
+    if _remote_tag_exists(repo_path, tombstone, env=env):
+        return
+    _run(
+        ["git", "fetch", "origin", f"refs/heads/releases/{version}"],
+        cwd=repo_path,
+        env=env,
+    )
+    commit = _run(
+        ["git", "rev-parse", "FETCH_HEAD^{commit}"], cwd=repo_path, env=env
+    ).strip()
+    _run(
+        ["git", "push", "origin", f"{commit}:refs/tags/{tombstone}"],
+        cwd=repo_path,
+        env=env,
+    )
+
+
 def _refuse_abandoned_version(
     repo_path: Path, version: str, *, env: dict[str, str]
 ) -> None:
@@ -2225,17 +2259,13 @@ def _consume_hotfix_requests(
 
     :raises RuntimeError: If any request tag is still on the remote.
     """
-    refs = [f"refs/tags/{HOTFIX_TAG_PREFIX}{sha}" for sha in commit_shas]
-    for ref in refs:
-        with suppress(subprocess.CalledProcessError):
-            _run(["git", "push", "origin", "--delete", ref], cwd=repo_path, env=env)
+    tags = [f"{HOTFIX_TAG_PREFIX}{sha}" for sha in commit_shas]
+    for tag in tags:
+        _delete_remote_ref(repo_path, f"refs/tags/{tag}", env=env)
     survivors = [
-        ref
-        for ref in refs
-        if _lists_ref(
-            _run(["git", "ls-remote", "--tags", "origin", ref], cwd=repo_path, env=env),
-            ref,
-        )
+        f"refs/tags/{tag}"
+        for tag in tags
+        if _remote_tag_exists(repo_path, tag, env=env)
     ]
     if survivors:
         names = ", ".join(survivors)
@@ -2252,9 +2282,11 @@ def _consume_abandon_request(
 ) -> None:
     """Delete the *request* tag once the version it names is abandoned.
 
-    Best-effort once the release refs are gone: a version is never cut twice,
-    and ``_clear_partial_cut`` refuses to re-cut one with a request pending,
-    so a request that survives can never match again.
+    Best-effort once the release refs are gone: the version now has an
+    ``abandoned/<version>`` tombstone (a partial cut gets one from
+    ``_record_abandoned_partial_cut``), so ``check`` never offers it again
+    and ``create`` refuses it, and a request that survives can never bind a
+    release.
     """
     _delete_remote_ref(repo_path, f"refs/tags/{request}", env=env)
     if _remote_tag_exists(repo_path, request, env=env):
