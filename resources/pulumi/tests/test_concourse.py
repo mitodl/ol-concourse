@@ -24,6 +24,7 @@ from pulumi.automation.events import (
 
 import pulumi_utils
 from pulumi_concourse import (
+    DEPLOYED_REVISION_SUFFIX,
     NO_CHANGES_MARKER_SUFFIX,
     PulumiResource,
     PulumiVersion,
@@ -2008,3 +2009,117 @@ class TestPreviewNamesTheRevisionItRenderedFrom:
         body = self._render(tmp_path, {"ol-infrastructure": "cccccccc3333"})
         assert "`ol-infrastructure@cccccccc`" in body
         assert "not-a-checkout" not in body
+
+
+def _history_entry(
+    kind: str = "update",
+    result: str = "succeeded",
+    head: str | None = "a" * 40,
+) -> MagicMock:
+    entry = MagicMock()
+    entry.kind = kind
+    entry.result = result
+    entry.environment = {} if head is None else {"git.head": head}
+    return entry
+
+
+class TestLastDeployedRevision:
+    """A preview names the commit its stack last applied, so the commits between
+    that one and the previewed one can be listed beside the diff.
+    """
+
+    def test_returns_the_newest_successful_update(self) -> None:
+        stack = MagicMock()
+        stack.history.return_value = [
+            _history_entry(kind="refresh", head="b" * 40),
+            _history_entry(result="failed", head="c" * 40),
+            _history_entry(head="d" * 40),
+            _history_entry(head="e" * 40),
+        ]
+        assert pulumi_utils.last_deployed_revision(stack) == "d" * 40
+        assert stack.history.call_args.kwargs["show_secrets"] is False
+
+    def test_unknown_when_the_last_update_recorded_no_commit(self) -> None:
+        """An older update's commit is not what the stack is running."""
+        stack = MagicMock()
+        stack.history.return_value = [
+            _history_entry(head=None),
+            _history_entry(head="d" * 40),
+        ]
+        assert pulumi_utils.last_deployed_revision(stack) == ""
+
+    def test_unknown_when_the_commit_is_not_a_full_sha(self) -> None:
+        stack = MagicMock()
+        stack.history.return_value = [_history_entry(head="deadbeef")]
+        assert pulumi_utils.last_deployed_revision(stack) == ""
+
+    def test_unknown_with_no_successful_update(self) -> None:
+        stack = MagicMock()
+        stack.history.return_value = [_history_entry(kind="refresh")]
+        assert pulumi_utils.last_deployed_revision(stack) == ""
+
+    def test_an_unreadable_history_does_not_fail_the_preview(self) -> None:
+        stack = MagicMock()
+        stack.history.side_effect = auto.CommandError(MagicMock())
+        assert pulumi_utils.last_deployed_revision(stack) == ""
+
+    def test_update_stack_preview_carries_it(self, tmp_path: Path) -> None:
+        stack = _make_mock_stack()
+        stack.history.return_value = [_history_entry(head="f" * 40)]
+        with patch("pulumi_utils.auto.select_stack", return_value=stack):
+            update = pulumi_utils.update_stack(
+                stack_name="Production",
+                project_name="proj",
+                source_dir=tmp_path,
+                stack_config={},
+                env_pulumi={},
+                refresh_stack=False,
+                preview=True,
+                preview_file=tmp_path / "preview.json",
+            )
+        assert update.to_flat_dict()["deployed_revision"] == "f" * 40
+
+    def test_update_does_not_read_history(self, tmp_path: Path) -> None:
+        stack = _make_mock_stack()
+        stack.up.return_value.summary.version = 3
+        with patch("pulumi_utils.auto.select_stack", return_value=stack):
+            pulumi_utils.update_stack(
+                stack_name="Production",
+                project_name="proj",
+                source_dir=tmp_path,
+                stack_config={},
+                env_pulumi={},
+                refresh_stack=False,
+            )
+        stack.history.assert_not_called()
+
+
+class TestDeployedRevisionFile:
+    """The get writes the deployed revision next to the preview summary."""
+
+    @staticmethod
+    def _get(tmp_path: Path, update: pulumi_utils.StackUpdate) -> Path:
+        _make_resource().download_version(
+            PulumiVersion(id="0", summary=json.dumps(update.to_flat_dict())),
+            tmp_path,
+            MagicMock(),
+            summary_file="preview.md",
+            read_outputs=False,
+            preview_stack="Production",
+        )
+        return tmp_path / f"preview.md{DEPLOYED_REVISION_SUFFIX}"
+
+    def test_written_when_known(self, tmp_path: Path) -> None:
+        update = pulumi_utils._preview_stack_update(
+            {"change_summary": {"update": 1}, "changes": []},
+            deployed_revision="a" * 40,
+        )
+        assert self._get(tmp_path, update).read_text() == "a" * 40 + "\n"
+
+    def test_not_written_when_unknown(self, tmp_path: Path) -> None:
+        update = pulumi_utils._preview_stack_update({"change_summary": {}})
+        assert not self._get(tmp_path, update).exists()
+
+    def test_not_written_for_a_failed_preview(self, tmp_path: Path) -> None:
+        failed = pulumi_utils.preview_failed("boom")
+        assert not self._get(tmp_path, failed).exists()
