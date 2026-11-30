@@ -2039,6 +2039,32 @@ class TestLastDeployedRevision:
         assert pulumi_utils.last_deployed_revision(stack) == "d" * 40
         assert stack.history.call_args.kwargs["show_secrets"] is False
 
+    def test_matches_the_sdk_s_own_update_summary(self) -> None:
+        """``kind`` and ``result`` are the CLI's JSON strings, not enum members.
+
+        ``Stack.history`` builds each ``UpdateSummary`` straight from
+        ``pulumi stack history --json``, so the string comparisons hold for
+        real objects, not only for the string-valued mocks above.
+        """
+
+        def summary(kind: str, result: str, head: str) -> auto.UpdateSummary:
+            return auto.UpdateSummary(
+                kind=kind,
+                start_time=datetime(2026, 11, 24, tzinfo=UTC),
+                message="",
+                environment={"git.head": head},
+                config={},
+                result=result,
+            )
+
+        stack = MagicMock()
+        stack.history.return_value = [
+            summary("refresh", "succeeded", "b" * 40),
+            summary("update", "failed", "c" * 40),
+            summary("update", "succeeded", "d" * 40),
+        ]
+        assert pulumi_utils.last_deployed_revision(stack) == "d" * 40
+
     def test_unknown_when_the_last_update_recorded_no_commit(self) -> None:
         """An older update's commit is not what the stack is running."""
         stack = MagicMock()
