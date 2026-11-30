@@ -461,14 +461,22 @@ build then finds. With `require_request: true`, `abandon` also refuses a
 version that no `abandon-request/<version>` tag names, before it changes
 anything. The requester pushes that tag (the release bot's `/doof abandon`
 pushes it at the head of `releases/<version>`) and then triggers the job. The
-put deletes the request once the version is abandoned, including when it was
-already abandoned, and keeps it when it fails, so a re-run of the failed build
-still finds it. A version that is already abandoned (the no-op row below) needs
+put deletes the request once the version is abandoned and its branch is
+confirmed gone from the remote, including when it was already abandoned, and
+keeps it when it fails, so a re-run of the failed build still finds it. A
+branch deletion the remote rejects fails the put rather than letting the issue
+put close the gate issue of a release still in flight. A version that is already abandoned (the no-op row below) needs
 no request, because that abandon deletes nothing. So a re-run of a build whose
 release put consumed the request, and whose issue put then failed, still gets
 as far as the issue put. A manual trigger with no request is refused. Only a tag
 named exactly `refs/tags/abandon-request/<version>` counts. The tag matches
 neither the version pattern nor `abandoned/`, so `check` ignores it.
+
+Two `create` paths respect a pending request. A supersede deletes the request
+for the release it cancels, since no later build binds that version. A retried
+cut that finds a partial cut of its own version (branch pushed, tag not) is
+refused while an `abandon-request/<version>` names that version, instead of
+re-cutting the number the queued abandon would then cancel.
 
 The guards below are about the tag, which is the only thing tying what
 production runs back to a commit, and about failing loudly when there is

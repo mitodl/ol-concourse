@@ -1233,6 +1233,14 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
             # since boundary below.
             with suppress(subprocess.CalledProcessError):
                 _run(["git", "tag", "-d", in_flight], cwd=repo_path, env=env)
+        # An abandon requested for the superseded release has nothing left to
+        # cancel, and no later build binds that version, so nothing else would
+        # ever consume the request.  Best-effort: a survivor is only clutter.
+        _delete_remote_ref(
+            repo_path,
+            f"refs/tags/{ABANDON_REQUEST_TAG_PREFIX}{in_flight}",
+            env=env,
+        )
         return in_flight, tag_kept
 
     def _finish_release(
@@ -1417,8 +1425,11 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
         supersede.  With *require_request*, the version must also be named by
         an ``abandon-request/<version>`` tag, which whoever asked for the
         abandon pushes before triggering the job.  Nothing is deleted without
-        one, and the request is deleted only after the abandon succeeds, so a
-        re-run of a failed build still finds it.
+        one, and the request is deleted only once the release branch is
+        confirmed gone, so a re-run of a failed build still finds it.  A
+        re-run of a finished abandon deletes nothing and needs no request:
+        the first run consumed it, and the re-run has to reach the issue put
+        again.
 
         :raises RuntimeError: If *version* is empty, if *require_request* is
             set and no request names *version*, if nothing is in flight for
@@ -1432,60 +1443,27 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
                 "is in flight and there is nothing to cancel."
             )
             raise RuntimeError(msg)
-        request = f"{ABANDON_REQUEST_TAG_PREFIX}{version}"
-        if (
-            require_request
-            and not _remote_tag_exists(repo_path, request, env=env)
-            and not self._already_abandoned(repo_path, version, env=env)
-        ):
-            msg = (
-                f"Refusing to abandon {version!r}: no {request} tag asks for "
-                "it. Either the abandon was requested for a different release, "
-                "for example one this release superseded, or nobody requested "
-                "it. `/doof abandon` requests the release it sees in flight."
-            )
-            raise RuntimeError(msg)
-        head_sha, abandoned_tag = self._abandon_unless_guarded(
-            repo_path, version, env=env
-        )
-        if require_request:
-            # Best-effort, like every ref deletion here: a version is never
-            # cut twice, so a request that survives can never match again.
-            _delete_remote_ref(repo_path, f"refs/tags/{request}", env=env)
-            if _remote_tag_exists(repo_path, request, env=env):
-                print(  # noqa: T201
-                    f"[release] warning: could not delete {request} from the "
-                    "remote; it names a version that is now abandoned",
-                    file=sys.stderr,
-                )
-        return head_sha, abandoned_tag
-
-    @staticmethod
-    def _already_abandoned(
-        repo_path: Path, version: str, *, env: dict[str, str]
-    ) -> bool:
-        """Return whether an earlier abandon finished *version*.
-
-        Neither its branch nor its tag is on the remote and its
-        ``abandoned/<version>`` tombstone is.  Such an abandon deletes
-        nothing, so it needs no request.  That keeps a re-run of a build whose
-        release put consumed the request, and whose issue put then failed,
-        a no-op that goes on to retire the issue.
-        """
-        return (
-            not _remote_branch_exists(repo_path, f"releases/{version}", env=env)
-            and not _remote_tag_exists(repo_path, version, env=env)
-            and _remote_tag_exists(
-                repo_path, f"{ABANDONED_TAG_PREFIX}{version}", env=env
-            )
+        return self._abandon_unless_guarded(
+            repo_path, version, env=env, require_request=require_request
         )
 
     def _abandon_unless_guarded(
-        self, repo_path: Path, version: str, *, env: dict[str, str]
+        self,
+        repo_path: Path,
+        version: str,
+        *,
+        env: dict[str, str],
+        require_request: bool,
     ) -> tuple[str, str]:
-        """Apply :meth:`_abandon_requested_release`'s branch and tag guards."""
+        """Apply :meth:`_abandon_requested_release`'s guards, then abandon.
+
+        The no-op and the refusals that need no request come first, so a
+        finished abandon stays a no-op without one; the request is checked
+        only on the path that deletes refs.
+        """
         _run(["git", "fetch", "origin", "--tags"], cwd=repo_path, env=env)
         branch_name = f"releases/{version}"
+        request = f"{ABANDON_REQUEST_TAG_PREFIX}{version}"
         in_flight = _remote_branch_exists(repo_path, branch_name, env=env)
         tagged = _remote_tag_exists(repo_path, version, env=env)
         if not in_flight and not tagged:
@@ -1496,6 +1474,9 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
                     "nothing to do",
                     file=sys.stderr,
                 )
+                if require_request:
+                    # A request the first run failed to delete, if any.
+                    _consume_abandon_request(repo_path, request, env=env)
                 head_sha = _run(
                     ["git", "rev-parse", f"origin/{self.branch}"],
                     cwd=repo_path,
@@ -1520,10 +1501,24 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
                 "thing tying what production runs back to a commit."
             )
             raise RuntimeError(msg)
-        tag_kept = in_flight and self._reached_production(version)
+        if require_request and not _remote_tag_exists(repo_path, request, env=env):
+            msg = (
+                f"Refusing to abandon {version!r}: no {request} tag asks for "
+                "it. Either the abandon was requested for a different release, "
+                "for example one this release superseded, or nobody requested "
+                "it. `/doof abandon` requests the release it sees in flight."
+            )
+            raise RuntimeError(msg)
+        tag_kept = self._reached_production(version)
         head_sha = self._abandon_release(
             repo_path, version, env=env, delete_tag=not tag_kept
         )
+        # _abandon_release deletes the branch best-effort.  A deletion the
+        # remote rejected must fail the put: the release is still in flight,
+        # and the issue put that follows would otherwise close its gate issue.
+        _assert_refs_deleted(repo_path, branch=branch_name, tag=None, env=env)
+        if require_request:
+            _consume_abandon_request(repo_path, request, env=env)
         return head_sha, "kept" if tag_kept else "deleted"
 
     def _clear_partial_cut(
@@ -1542,10 +1537,29 @@ class ReleaseResource(ConcourseResource[ReleaseVersion]):
         non-fast-forward and every retry fails identically.  Deleting it lets
         the cut start clean.  The tag is untouched — there isn't one, which is
         precisely what identifies this state.
+
+        A pending ``abandon-request/<version>`` wins over the retried cut.
+        Someone asked to cancel this version while the partial branch was in
+        flight; re-cutting the same version number here would hand that
+        request a release nobody asked to abandon.  The cut is refused
+        instead.  The queued abandon then deletes the partial branch and
+        consumes the request; the number was never tagged, so a later cut may
+        reuse it, with no request left to bind it.
+
+        :raises RuntimeError: If an abandon request names *version*.
         """
         if version in _get_release_tags(repo_path, env=env):
             return
         branch_name = f"releases/{version}"
+        request = f"{ABANDON_REQUEST_TAG_PREFIX}{version}"
+        if _remote_tag_exists(repo_path, request, env=env):
+            msg = (
+                f"Refusing to re-cut {version!r}: {branch_name} is a partial cut "
+                f"and {request} asks for it to be abandoned. Let the abandon "
+                "run (or delete the request tag if it is stale), then cut "
+                "the next version."
+            )
+            raise RuntimeError(msg)
         print(  # noqa: T201
             f"[release] {branch_name} exists with no {version} tag — clearing a "
             "partially-created release before re-cutting it",
@@ -2218,9 +2232,10 @@ def _consume_hotfix_requests(
     survivors = [
         ref
         for ref in refs
-        if _run(
-            ["git", "ls-remote", "--tags", "origin", ref], cwd=repo_path, env=env
-        ).strip()
+        if _lists_ref(
+            _run(["git", "ls-remote", "--tags", "origin", ref], cwd=repo_path, env=env),
+            ref,
+        )
     ]
     if survivors:
         names = ", ".join(survivors)
@@ -2232,16 +2247,35 @@ def _consume_hotfix_requests(
         raise RuntimeError(msg)
 
 
+def _consume_abandon_request(
+    repo_path: Path, request: str, *, env: dict[str, str]
+) -> None:
+    """Delete the *request* tag once the version it names is abandoned.
+
+    Best-effort once the release refs are gone: a version is never cut twice,
+    and ``_clear_partial_cut`` refuses to re-cut one with a request pending,
+    so a request that survives can never match again.
+    """
+    _delete_remote_ref(repo_path, f"refs/tags/{request}", env=env)
+    if _remote_tag_exists(repo_path, request, env=env):
+        print(  # noqa: T201
+            f"[release] warning: could not delete {request} from the "
+            "remote; it names a version that is now abandoned",
+            file=sys.stderr,
+        )
+
+
 def _remote_branch_exists(
     repo_path: Path, branch_name: str, *, env: dict[str, str]
 ) -> bool:
     """Return True if *branch_name* exists on the ``origin`` remote."""
+    ref = f"refs/heads/{branch_name}"
     output = _run(
-        ["git", "ls-remote", "--heads", "origin", f"refs/heads/{branch_name}"],
+        ["git", "ls-remote", "--heads", "origin", ref],
         cwd=repo_path,
         env=env,
     )
-    return bool(output.strip())
+    return _lists_ref(output, ref)
 
 
 def _delete_remote_ref(repo_path: Path, ref: str, *, env: dict[str, str]) -> None:
@@ -2277,10 +2311,13 @@ def _lists_ref(ls_remote_output: str, ref: str) -> bool:
     asking for ``refs/tags/abandon-request/V`` also lists
     ``refs/tags/x/refs/tags/abandon-request/V``, a tag anyone who can push
     could create to pass a check that only looked for non-empty output.
+
+    Records are split on LF only and the ref field is compared verbatim:
+    ``str.splitlines`` and ``str.strip`` also act on Unicode separators and
+    whitespace that git allows inside a ref name, which would let a crafted
+    name yield a field equal to *ref*.
     """
-    return any(
-        line.partition("\t")[2].strip() == ref for line in ls_remote_output.splitlines()
-    )
+    return any(line.partition("\t")[2] == ref for line in ls_remote_output.split("\n"))
 
 
 def _resolve_commit(repo_path: Path, commit_hash: str, *, env: dict[str, str]) -> str:
@@ -2411,19 +2448,13 @@ def _assert_refs_deleted(
     survivors = []
     if branch and _remote_branch_exists(repo_path, branch, env=env):
         survivors.append(f"refs/heads/{branch}")
-    if tag:
-        output = _run(
-            ["git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}"],
-            cwd=repo_path,
-            env=env,
-        )
-        if output.strip():
-            survivors.append(f"refs/tags/{tag}")
+    if tag and _remote_tag_exists(repo_path, tag, env=env):
+        survivors.append(f"refs/tags/{tag}")
     if survivors:
         msg = (
             f"Failed to delete {', '.join(survivors)} from the remote. Refusing "
             "to continue: leaving these in place would let a later check "
-            "rediscover a release that was meant to be superseded."
+            "rediscover a release that was meant to be superseded or abandoned."
         )
         raise RuntimeError(msg)
 
