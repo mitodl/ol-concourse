@@ -2057,6 +2057,25 @@ class TestLastDeployedRevision:
         stack = MagicMock()
         stack.history.return_value = [_history_entry(kind="refresh")]
         assert pulumi_utils.last_deployed_revision(stack) == ""
+        assert stack.history.call_count == 1, "a short page is the last one"
+
+    def test_reads_past_a_page_of_preview_refreshes(self) -> None:
+        """Each refreshing preview of the stack adds a refresh entry to it."""
+        size = pulumi_utils._DEPLOYED_REVISION_HISTORY_PAGE
+        refreshes = [_history_entry(kind="refresh") for _ in range(size)]
+        stack = MagicMock()
+        stack.history.side_effect = [refreshes, [_history_entry(head="d" * 40)]]
+
+        assert pulumi_utils.last_deployed_revision(stack) == "d" * 40
+        assert [c.kwargs["page"] for c in stack.history.call_args_list] == [1, 2]
+
+    def test_stops_after_the_last_page_it_reads(self) -> None:
+        size = pulumi_utils._DEPLOYED_REVISION_HISTORY_PAGE
+        stack = MagicMock()
+        stack.history.return_value = [_history_entry(kind="refresh")] * size
+
+        assert pulumi_utils.last_deployed_revision(stack) == ""
+        assert stack.history.call_count == pulumi_utils._DEPLOYED_REVISION_HISTORY_PAGES
 
     def test_an_unreadable_history_does_not_fail_the_preview(self) -> None:
         stack = MagicMock()

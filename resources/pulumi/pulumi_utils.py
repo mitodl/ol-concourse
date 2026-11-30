@@ -39,9 +39,12 @@ _LOCK_HOLDER_RE = re.compile(
 # dependency bump.
 DEFAULT_MAX_CARRIED_CHANGES = 200
 
-# How many history entries to scan for the last successful update. Each CI
-# deploy writes a refresh and an update, so this covers ten deploys.
-_DEPLOYED_REVISION_HISTORY_PAGE = 20
+# How the history is read when looking for the last successful update. A
+# refreshing preview of a gated stack adds a refresh entry to that stack every
+# time it runs, so many entries can separate two deploys. Pages are read until
+# an update turns up, up to this many of them.
+_DEPLOYED_REVISION_HISTORY_PAGE = 50
+_DEPLOYED_REVISION_HISTORY_PAGES = 4
 _GIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -247,22 +250,28 @@ def last_deployed_revision(stack: auto.Stack) -> str:
     environment, so this is the source revision the stack was last brought in
     line with. A preview of the same stack can then say which commits it would
     apply. Refreshes and failed updates are skipped: neither applied the
-    program. Returns "" when no successful update in the last page of history
-    recorded a full SHA, or when the history cannot be read, since the caller
-    only uses it to describe a preview and must not fail one.
+    program. Returns "" when the newest successful update recorded no full
+    SHA, when none turns up in the pages read, or when the history cannot be
+    read, since the caller only uses it to describe a preview and must not
+    fail one.
     """
-    try:
-        history = stack.history(
-            page_size=_DEPLOYED_REVISION_HISTORY_PAGE, page=1, show_secrets=False
-        )
-    except Exception as exc:
-        print(f"could not read the stack history: {exc}")  # noqa: T201
-        return ""
-    for update in history:
-        if update.kind != "update" or update.result != "succeeded":
-            continue
-        head = str((update.environment or {}).get("git.head", ""))
-        return head if _GIT_SHA_RE.fullmatch(head) else ""
+    for page in range(1, _DEPLOYED_REVISION_HISTORY_PAGES + 1):
+        try:
+            history = stack.history(
+                page_size=_DEPLOYED_REVISION_HISTORY_PAGE,
+                page=page,
+                show_secrets=False,
+            )
+        except Exception as exc:
+            print(f"could not read the stack history: {exc}")  # noqa: T201
+            return ""
+        for update in history:
+            if update.kind != "update" or update.result != "succeeded":
+                continue
+            head = str((update.environment or {}).get("git.head", ""))
+            return head if _GIT_SHA_RE.fullmatch(head) else ""
+        if len(history) < _DEPLOYED_REVISION_HISTORY_PAGE:
+            return ""
     return ""
 
 
