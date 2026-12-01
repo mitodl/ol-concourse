@@ -12,9 +12,11 @@ from pathlib import Path
 from typing import Any, Literal
 from unittest.mock import MagicMock, patch
 
+import concourse
 import pytest
 
 from concourse import (
+    ABANDON_REQUEST_TAG_PREFIX,
     ABANDONED_TAG_PREFIX,
     ReleaseResource,
     ReleaseVersion,
@@ -29,6 +31,7 @@ from concourse import (
     _first_parent_commits,
     _get_in_flight_release_version,
     _is_release_machinery,
+    _lists_ref,
     _get_semver_tags,
     _order_by_ancestry,
     _parse_commit_log,
@@ -2035,6 +2038,313 @@ def test_abandon_of_the_next_version_fails_and_in_flight_names_the_release(
     assert f"{ABANDONED_TAG_PREFIX}{cut}" in _remote_tags(world.origin)
 
 
+# ---------------------------------------------------------------------------
+# abandon with require_request: only the release someone asked to cancel
+# ---------------------------------------------------------------------------
+
+
+def _request_abandon(world: _World, version: str) -> None:
+    _git(world.dev, "fetch", "-q", "origin", f"releases/{version}")
+    _git(world.dev, "tag", f"{ABANDON_REQUEST_TAG_PREFIX}{version}", "FETCH_HEAD")
+    _git(world.dev, "push", "-q", "origin", f"{ABANDON_REQUEST_TAG_PREFIX}{version}")
+
+
+def _abandon_in_flight(tmp_path: Path, world: _World):
+    """Abandon what check names in flight, as abandon-<app>-release does."""
+    in_flight = _check(world).in_flight
+    return _put(
+        _workspace(tmp_path, world.origin, version=in_flight),
+        action="abandon",
+        require_request=True,
+    )
+
+
+def test_a_requested_abandon_cancels_the_release_and_consumes_the_request(
+    tmp_path, world, never_shipped
+):
+    cut = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=cut))
+    _request_abandon(world, cut)
+
+    _, metadata = _abandon_in_flight(tmp_path, world)
+
+    assert metadata["abandoned_tag"] == "deleted"
+    assert not _git(world.origin, "branch", "--list", f"releases/{cut}")
+    assert f"{ABANDONED_TAG_PREFIX}{cut}" in _remote_tags(world.origin)
+    assert f"{ABANDON_REQUEST_TAG_PREFIX}{cut}" not in _remote_tags(world.origin)
+
+
+def test_an_abandon_nobody_requested_is_refused(tmp_path, world, never_shipped):
+    """E.g. a manual trigger in the Concourse UI: nothing says which release."""
+    cut = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=cut))
+
+    with pytest.raises(RuntimeError, match="no abandon-request/"):
+        _abandon_in_flight(tmp_path, world)
+
+    assert cut in _remote_tags(world.origin)
+    assert _git(world.origin, "branch", "--list", f"releases/{cut}")
+
+
+def test_an_abandon_requested_for_a_superseded_release_spares_its_successor(
+    tmp_path, world, never_shipped
+):
+    """The race: `/doof abandon` saw A, then a supersede cut B before the build.
+
+    Without the request the build's check names B in flight and the job
+    cancels B, a release nobody asked to abandon.
+    """
+    first = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=first))
+    _request_abandon(world, first)
+    _commit(world.dev, "More work", **{"more.txt": "more\n"})
+    _git(world.dev, "push", "-q", "origin", "main")
+    second = _check(world).version
+    _, created = _put(_workspace(tmp_path, world.origin, version=second))
+    assert created["superseded"] == first
+    assert _check(world).in_flight == second
+    assert f"{ABANDON_REQUEST_TAG_PREFIX}{first}" not in _remote_tags(world.origin), (
+        "the supersede cancelled the requested release, so its request is spent"
+    )
+
+    with pytest.raises(RuntimeError, match=f"no abandon-request/{second} tag"):
+        _abandon_in_flight(tmp_path, world)
+
+    assert second in _remote_tags(world.origin)
+    assert _git(world.origin, "branch", "--list", f"releases/{second}")
+
+    _request_abandon(world, second)
+    _abandon_in_flight(tmp_path, world)
+
+    assert not _git(world.origin, "branch", "--list", f"releases/{second}")
+    assert f"{ABANDONED_TAG_PREFIX}{second}" in _remote_tags(world.origin)
+
+
+def test_a_refused_abandon_keeps_its_request_for_a_re_run(
+    tmp_path, world, never_shipped, mocker
+):
+    """A re-run of the failed build binds the same version and needs the request."""
+    cut = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=cut))
+    _request_abandon(world, cut)
+    mocker.patch.object(
+        ReleaseResource,
+        "_abandon_release",
+        side_effect=RuntimeError("Could not delete the tag"),
+    )
+
+    with pytest.raises(RuntimeError, match="Could not delete the tag"):
+        _abandon_in_flight(tmp_path, world)
+
+    assert f"{ABANDON_REQUEST_TAG_PREFIX}{cut}" in _remote_tags(world.origin)
+
+
+def test_re_running_a_finished_abandon_needs_no_request(tmp_path, world, never_shipped):
+    """A re-run after the issue put failed must reach the issue put again.
+
+    The first run's release put consumed the request, and the re-run binds
+    the same version. It deletes nothing, so it stays a no-op.
+    """
+    cut = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=cut))
+    _request_abandon(world, cut)
+    _put(
+        _workspace(tmp_path, world.origin, version=cut),
+        action="abandon",
+        require_request=True,
+    )
+    assert f"{ABANDON_REQUEST_TAG_PREFIX}{cut}" not in _remote_tags(world.origin)
+
+    _, metadata = _put(
+        _workspace(tmp_path, world.origin, version=cut),
+        action="abandon",
+        require_request=True,
+    )
+
+    assert metadata["abandoned_tag"] == "already-abandoned"
+
+
+def test_a_look_alike_request_tag_is_not_a_request(tmp_path, world, never_shipped):
+    """`git ls-remote` matches the end of a ref name; the check must not."""
+    cut = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=cut))
+    look_alike = f"x/refs/tags/{ABANDON_REQUEST_TAG_PREFIX}{cut}"
+    _git(world.dev, "tag", look_alike, "main")
+    _git(world.dev, "push", "-q", "origin", look_alike)
+
+    with pytest.raises(RuntimeError, match="no abandon-request/"):
+        _abandon_in_flight(tmp_path, world)
+
+    assert cut in _remote_tags(world.origin)
+    assert _git(world.origin, "branch", "--list", f"releases/{cut}")
+
+
+def test_a_rejected_branch_deletion_fails_the_abandon_and_keeps_the_request(
+    tmp_path, world, never_shipped, mocker
+):
+    """Deletion is best-effort; the put must still notice the branch survived.
+
+    Otherwise the issue put that follows closes the gate issue of a release
+    that is still in flight, and the spent request cannot be retried.
+    """
+    cut = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=cut))
+    _request_abandon(world, cut)
+    real_delete = concourse._delete_remote_ref
+
+    def protected_branch(repo_path, ref, *, env):
+        if ref != f"releases/{cut}":
+            real_delete(repo_path, ref, env=env)
+
+    protection = mocker.patch(
+        "concourse._delete_remote_ref", side_effect=protected_branch
+    )
+
+    with pytest.raises(RuntimeError, match=f"refs/heads/releases/{cut}"):
+        _abandon_in_flight(tmp_path, world)
+
+    assert _git(world.origin, "branch", "--list", f"releases/{cut}")
+    assert f"{ABANDON_REQUEST_TAG_PREFIX}{cut}" in _remote_tags(world.origin)
+
+    mocker.stop(protection)
+    _, metadata = _abandon_in_flight(tmp_path, world)
+
+    assert metadata["abandoned_tag"] == "deleted"
+    assert not _git(world.origin, "branch", "--list", f"releases/{cut}")
+    assert f"{ABANDON_REQUEST_TAG_PREFIX}{cut}" not in _remote_tags(world.origin)
+
+
+def test_a_partial_cut_with_an_abandon_pending_is_not_re_cut(
+    tmp_path, world, never_shipped
+):
+    """A retried cut must not hand a queued abandon a release nobody named.
+
+    A cut that pushed its branch but not its tag is normally cleared and cut
+    again under the same number. If an abandon was requested for that number
+    meanwhile, the fresh cut would be what the queued abandon cancels.
+    """
+    version = _check(world).version
+    _git(world.dev, "push", "-q", "origin", f"main:refs/heads/releases/{version}")
+    _request_abandon(world, version)
+
+    with pytest.raises(RuntimeError, match="Refusing to re-cut"):
+        _put(_workspace(tmp_path, world.origin, version=version))
+
+    assert version not in _remote_tags(world.origin)
+
+    _, metadata = _put(
+        _workspace(tmp_path, world.origin, version=version),
+        action="abandon",
+        require_request=True,
+    )
+
+    assert metadata["abandoned_tag"] == "deleted"
+    assert not _git(world.origin, "branch", "--list", f"releases/{version}")
+    assert f"{ABANDON_REQUEST_TAG_PREFIX}{version}" not in _remote_tags(world.origin)
+    assert f"{ABANDONED_TAG_PREFIX}{version}" in _remote_tags(world.origin)
+    assert _check(world).version != version, "the number is retired"
+
+    _, rerun = _put(
+        _workspace(tmp_path, world.origin, version=version),
+        action="abandon",
+        require_request=True,
+    )
+
+    assert rerun["abandoned_tag"] == "already-abandoned"
+
+
+def test_a_request_that_outlives_a_partial_cut_abandon_binds_nothing(
+    tmp_path, world, never_shipped, mocker
+):
+    """Request deletion is best-effort, so a survivor must not bind a later cut."""
+    version = _check(world).version
+    _git(world.dev, "push", "-q", "origin", f"main:refs/heads/releases/{version}")
+    _request_abandon(world, version)
+    request = f"{ABANDON_REQUEST_TAG_PREFIX}{version}"
+    real_delete = concourse._delete_remote_ref
+
+    def protected_request(repo_path, ref, *, env):
+        if ref != f"refs/tags/{request}":
+            real_delete(repo_path, ref, env=env)
+
+    mocker.patch("concourse._delete_remote_ref", side_effect=protected_request)
+    _put(
+        _workspace(tmp_path, world.origin, version=version),
+        action="abandon",
+        require_request=True,
+    )
+    assert request in _remote_tags(world.origin)
+
+    following = _check(world).version
+    assert following != version
+    _put(_workspace(tmp_path, world.origin, version=following))
+
+    with pytest.raises(RuntimeError, match=f"no abandon-request/{following} tag"):
+        _abandon_in_flight(tmp_path, world)
+
+    assert _git(world.origin, "branch", "--list", f"releases/{following}")
+
+
+def test_a_look_alike_release_branch_is_not_in_flight(tmp_path, world, never_shipped):
+    """`git ls-remote --heads` matches the end of a branch name too."""
+    version = _check(world).version
+    look_alike = f"x/refs/heads/releases/{version}"
+    _git(world.dev, "push", "-q", "origin", f"main:refs/heads/{look_alike}")
+
+    with pytest.raises(RuntimeError, match="it was never cut"):
+        _put(_workspace(tmp_path, world.origin, version=version), action="abandon")
+
+    assert _git(world.origin, "branch", "--list", look_alike)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        # A trailing non-breaking space, which str.strip() would remove.
+        "0123abcd\trefs/tags/abandon-request/2026.1.1.1\u00a0\n",
+        # A ref field after a Unicode line separator, which splitlines() splits on.
+        "0123abcd\trefs/tags/x\u2028\trefs/tags/abandon-request/2026.1.1.1\n",
+        "0123abcd\trefs/tags/x/refs/tags/abandon-request/2026.1.1.1\n",
+        "",
+    ],
+)
+def test_lists_ref_compares_the_ref_field_verbatim(output):
+    assert not _lists_ref(output, "refs/tags/abandon-request/2026.1.1.1")
+
+
+def test_lists_ref_finds_the_exact_ref():
+    output = (
+        "0123abcd\trefs/tags/x/refs/tags/abandon-request/2026.1.1.1\n"
+        "4567cdef\trefs/tags/abandon-request/2026.1.1.1\n"
+    )
+    assert _lists_ref(output, "refs/tags/abandon-request/2026.1.1.1")
+
+
+def test_a_look_alike_hotfix_request_does_not_stop_the_cut(
+    tmp_path, world, in_production
+):
+    """Only the real request has to be gone; a look-alike is someone else's tag."""
+    _request_hotfix(world, world.fix_sha, world.fix_sha)
+    look_alike = f"x/refs/tags/hotfix/{world.fix_sha}"
+    _git(world.dev, "tag", look_alike, world.fix_sha)
+    _git(world.dev, "push", "-q", "origin", look_alike)
+
+    version, _ = _put(_workspace(tmp_path, world.origin), commit_hash=world.fix_sha)
+
+    assert version.hotfix == world.fix_sha
+    assert f"hotfix/{world.fix_sha}" not in _remote_tags(world.origin)
+
+
+def test_without_require_request_no_request_is_needed(tmp_path, world, never_shipped):
+    """Pipelines that do not opt in keep working until they do."""
+    cut = _check(world).version
+    _put(_workspace(tmp_path, world.origin, version=cut))
+
+    _put(_workspace(tmp_path, world.origin, version=cut), action="abandon")
+
+    assert not _git(world.origin, "branch", "--list", f"releases/{cut}")
+
+
 def test_a_shipped_release_that_keeps_its_tag_is_not_recorded(
     tmp_path, world, in_production
 ):
@@ -2461,6 +2771,14 @@ def test_hotfix_stops_when_its_request_cannot_be_deleted(
     assert not _git(world.origin, "branch", "--list", f"releases/{HOTFIX}")
 
 
+def _release_branch_listed_run(cmd: list[str], **_kwargs: Any) -> str:
+    """Stand in for _run: `ls-remote` lists the ref it was asked for, else a SHA."""
+    sha = "mergesha1" * 5
+    if cmd[:2] == ["git", "ls-remote"]:
+        return f"{sha}\t{cmd[-1]}\n"
+    return sha
+
+
 @patch("concourse._run")
 def test_publish_new_version_finish(mock_run, tmp_path):
     """Finish action: merges release branch into the configured branch."""
@@ -2470,7 +2788,7 @@ def test_publish_new_version_finish(mock_run, tmp_path):
     version_file.write_text(version_str)
     (tmp_path / "app-source").mkdir()
 
-    mock_run.return_value = "mergesha1" * 5
+    mock_run.side_effect = _release_branch_listed_run
 
     resource = make_resource()
     returned_version, metadata = resource.publish_new_version(
@@ -2527,7 +2845,7 @@ def test_publish_new_version_finish_uses_configured_branch(mock_run, tmp_path):
     version_file.write_text("2026.4.14.1")
     (tmp_path / "app-source").mkdir()
 
-    mock_run.return_value = "mergesha1" * 5
+    mock_run.side_effect = _release_branch_listed_run
 
     resource = make_resource(branch="develop")
     resource.publish_new_version(
