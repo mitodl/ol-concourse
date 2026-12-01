@@ -39,6 +39,14 @@ _LOCK_HOLDER_RE = re.compile(
 # dependency bump.
 DEFAULT_MAX_CARRIED_CHANGES = 200
 
+# How the history is read when looking for the last successful update. A
+# refreshing preview of a gated stack adds a refresh entry to that stack every
+# time it runs, so many entries can separate two deploys. Pages are read until
+# an update turns up, up to this many of them.
+_DEPLOYED_REVISION_HISTORY_PAGE = 50
+_DEPLOYED_REVISION_HISTORY_PAGES = 4
+_GIT_SHA_RE = re.compile(r"[0-9a-f]{40}")
+
 
 @dataclass
 class StackUpdate:
@@ -56,6 +64,7 @@ class StackUpdate:
     changes: list[dict[str, Any]] = field(default_factory=list)
     changes_total: int = 0
     error: str = ""
+    deployed_revision: str = ""
 
     def to_flat_dict(self) -> dict[str, str]:
         """Flatten to strings, for a Concourse version or metadata payload."""
@@ -71,6 +80,8 @@ class StackUpdate:
             flat["changes_total"] = str(self.changes_total)
         if self.error:
             flat["error"] = self.error
+        if self.deployed_revision:
+            flat["deployed_revision"] = self.deployed_revision
         return flat
 
 
@@ -232,9 +243,42 @@ def create_stack(  # noqa: PLR0913
     return summarize_up_result(result, events, max_carried_changes)
 
 
+def last_deployed_revision(stack: auto.Stack) -> str:
+    """Return the git commit the stack's last successful update ran from.
+
+    Pulumi records the program's git ``HEAD`` as ``git.head`` in each update's
+    environment, so this is the source revision the stack was last brought in
+    line with. A preview of the same stack can then say which commits it would
+    apply. Refreshes and failed updates are skipped: neither applied the
+    program. Returns "" when the newest successful update recorded no full
+    SHA, when none turns up in the pages read, or when the history cannot be
+    read, since the caller only uses it to describe a preview and must not
+    fail one.
+    """
+    for page in range(1, _DEPLOYED_REVISION_HISTORY_PAGES + 1):
+        try:
+            history = stack.history(
+                page_size=_DEPLOYED_REVISION_HISTORY_PAGE,
+                page=page,
+                show_secrets=False,
+            )
+        except Exception as exc:
+            print(f"could not read the stack history: {exc}")  # noqa: T201
+            return ""
+        for update in history:
+            if update.kind != "update" or update.result != "succeeded":
+                continue
+            head = str((update.environment or {}).get("git.head", ""))
+            return head if _GIT_SHA_RE.fullmatch(head) else ""
+        if len(history) < _DEPLOYED_REVISION_HISTORY_PAGE:
+            return ""
+    return ""
+
+
 def _preview_stack_update(
     payload: dict[str, Any] | None = None,
     max_carried_changes: int = DEFAULT_MAX_CARRIED_CHANGES,
+    deployed_revision: str = "",
 ) -> StackUpdate:
     """Return the StackUpdate for a preview run, which applies nothing.
 
@@ -254,6 +298,7 @@ def _preview_stack_update(
         },
         changes=changed if max_carried_changes == 0 else changed[:max_carried_changes],
         changes_total=len(changed),
+        deployed_revision=deployed_revision,
     )
 
 
@@ -309,7 +354,9 @@ def update_stack(  # noqa: PLR0913
 
     if preview:
         payload = _run_preview_on_stack(stack, preview_file)
-        return _preview_stack_update(payload, max_carried_changes)
+        return _preview_stack_update(
+            payload, max_carried_changes, last_deployed_revision(stack)
+        )
 
     events, on_event = _collect_resource_events()
     result = _with_lock_recovery(

@@ -22,6 +22,12 @@ import pulumi_utils
 # `_preview_gated_chain` in pipeline_lib's infrastructure job builder.
 NO_CHANGES_MARKER_SUFFIX = ".no-changes"
 
+# Appended to a preview's summary_file name for the file holding the git commit
+# the previewed stack's last successful update ran from (Pulumi's ``git.head``).
+# A later step reads it to list the commits the preview would apply, between
+# that commit and the one previewed. Not written when the revision is unknown.
+DEPLOYED_REVISION_SUFFIX = ".deployed-revision"
+
 
 @dataclass
 class PulumiVersion(TypedVersion):
@@ -129,6 +135,11 @@ class PulumiResource(ConcourseResource[PulumiVersion]):
                 # skip opening a fresh gate for an empty diff -- see
                 # NO_CHANGES_MARKER_SUFFIX.
                 (destination_dir / f"{summary_file}{NO_CHANGES_MARKER_SUFFIX}").touch()
+            deployed_revision = _deployed_revision(version)
+            if deployed_revision:
+                (
+                    destination_dir / f"{summary_file}{DEPLOYED_REVISION_SUFFIX}"
+                ).write_text(f"{deployed_revision}\n")
 
         metadata: dict[str, str] = {}
         if summary_file:
@@ -376,6 +387,16 @@ class PulumiResource(ConcourseResource[PulumiVersion]):
                 else int(max_carried_changes)
             ),
         }
+
+
+def _deployed_revision(version: PulumiVersion) -> str:
+    """Return the deployed revision a preview's summary carries, or ""."""
+    if not version.summary:
+        return ""
+    summary = json.loads(version.summary)
+    if summary.get("result") != "preview":
+        return ""
+    return str(summary.get("deployed_revision", ""))
 
 
 def _apply_os_env(env_vars: dict[str, str]) -> None:
