@@ -1,6 +1,6 @@
-# MIT ODL provisioner image: uses python:3.13-slim + manually installs Pulumi CLI,
+# MIT ODL provisioner image: uses python:3.14-slim + manually installs Pulumi CLI,
 # kubectl, and AWS CLI. Syncs Python dependencies from mitodl/ol-infrastructure via uv.
-FROM mitodl/ol-infrastructure@sha256:eeee6d832e6bb946758e43a8a5b3e2796695f96b00b49e4d84e01f7be4e984bd AS infra
+FROM mitodl/ol-infrastructure@sha256:1d8fcb02a6f16441f076e777f22ef1ad53497a657e3b9d533edce33795ac2f95 AS infra
 
 FROM ghcr.io/astral-sh/uv:latest@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
 
@@ -49,13 +49,15 @@ COPY pulumi_utils.py ./pulumi_utils.py
 COPY io_utils.py ./io_utils.py
 RUN python3 -m concoursetools assets . -r concourse.py
 
-# Automatically install Pulumi plugins for all pulumi packages present in the venv
-RUN pip freeze | sort | grep -iE '^pulumi(verse)?[-_]' | \
+# Install the Pulumi plugin for every pulumi package in the venv. A failed install
+# fails the build, because a missing plugin otherwise only surfaces when a deploy
+# runs `pulumi up`. set -e is inherited by the while loop's subshell, so the first
+# failure ends the loop with a nonzero status, which is the pipeline's status.
+RUN set -e; pip freeze | sort | grep -iE '^pulumi(verse)?[-_]' | \
     sed -E 's/pulumi(verse)?[-_](.*?)==(.*)/resource \2 \3/' | \
-    sed 's/_/-/' | \
+    sed 's/_/-/g' | \
     while read -r type name version; do \
-        pulumi plugin install --non-interactive "$type" "$name" "$version" || \
-            echo "WARNING: Skipping plugin install for $name@$version (see error above)" >&2; \
+        pulumi plugin install --non-interactive "$type" "$name" "$version"; \
     done
 
 ENTRYPOINT ["python3"]
