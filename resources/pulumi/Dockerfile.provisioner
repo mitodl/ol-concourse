@@ -4,7 +4,7 @@ FROM mitodl/ol-infrastructure@sha256:1d8fcb02a6f16441f076e777f22ef1ad53497a657e3
 
 FROM ghcr.io/astral-sh/uv:latest@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 ENV PYTHONUNBUFFERED=1
 
 RUN apt-get update && \
