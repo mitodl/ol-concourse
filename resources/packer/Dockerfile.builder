@@ -11,9 +11,16 @@ FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff308
 ARG PACKER_VERSION
 WORKDIR /tmp/packer
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
-RUN apk add --no-cache curl && \
+# HashiCorp's release signing key; fingerprint from
+# https://developer.hashicorp.com/well-architected-framework/operational-excellence/verify-hashicorp-binary
+ARG HASHICORP_GPG_FINGERPRINT=C874011F0AB405110D02105534365D9472D7468F
+RUN apk add --no-cache curl gnupg && \
     curl -fsSLO "https://releases.hashicorp.com/packer/${PACKER_VERSION}/packer_${PACKER_VERSION}_linux_amd64.zip" && \
     curl -fsSLO "https://releases.hashicorp.com/packer/${PACKER_VERSION}/packer_${PACKER_VERSION}_SHA256SUMS" && \
+    curl -fsSLO "https://releases.hashicorp.com/packer/${PACKER_VERSION}/packer_${PACKER_VERSION}_SHA256SUMS.sig" && \
+    curl -fsSL https://www.hashicorp.com/.well-known/pgp-key.txt | gpg --batch --import && \
+    gpg --batch --status-fd 1 --verify "packer_${PACKER_VERSION}_SHA256SUMS.sig" "packer_${PACKER_VERSION}_SHA256SUMS" \
+      | grep -E "^\[GNUPG:\] VALIDSIG .* ${HASHICORP_GPG_FINGERPRINT}\$" && \
     grep " packer_${PACKER_VERSION}_linux_amd64.zip\$" "packer_${PACKER_VERSION}_SHA256SUMS" | sha256sum -c - && \
     unzip "packer_${PACKER_VERSION}_linux_amd64.zip" -d /usr/local/bin/
 
