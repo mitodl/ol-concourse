@@ -7,6 +7,7 @@ A Concourse CI resource type for running [Packer](https://www.packer.io/) builds
 | Image | Use case |
 |-------|----------|
 | `mitodl/concourse-packer-resource` | Standard Packer builds (Alpine-based, minimal) |
+| `mitodl/concourse-packer-resource-builder` | `packer build` for the ol-infrastructure AMIs; based on `mitodl/ol-infrastructure` so pyinfra and bilder's dependencies are available (`Dockerfile.builder`) |
 
 ## Source Configuration
 
