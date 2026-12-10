@@ -733,6 +733,29 @@ class TestRunPreviewOnStack:
         assert len(data["changes"]) == 1
         assert data["changes"][0]["operation"] == "update"
 
+    def test_refresh_steps_do_not_crowd_out_changes(self) -> None:
+        # `options.refresh: always` emits a refresh step per resource ahead of
+        # the real diff, which used to fill the carried-change cap with them.
+        mock_stack = _make_mock_stack()
+        refreshes = [
+            _make_step_metadata(op=OpType.REFRESH, urn=f"urn:pulumi:r{i}")
+            for i in range(5)
+        ]
+        update_meta = _make_step_metadata(op=OpType.UPDATE, urn="urn:pulumi:real")
+
+        def fake_preview(**kwargs):
+            for meta in [*refreshes, update_meta]:
+                kwargs["on_event"](_make_engine_event(meta))
+            return mock_stack.preview.return_value
+
+        mock_stack.preview.side_effect = fake_preview
+
+        payload = pulumi_utils._run_preview_on_stack(mock_stack, output_file=None)
+        stack_update = pulumi_utils._preview_stack_update(payload, 2)
+
+        assert [c["urn"] for c in stack_update.changes] == ["urn:pulumi:real"]
+        assert stack_update.changes_total == 1
+
     def test_change_summary_serialized_with_string_keys(self, tmp_path: Path) -> None:
         mock_stack = _make_mock_stack()
         mock_stack.preview.return_value.change_summary = {
@@ -1130,7 +1153,12 @@ class TestChangeCaptureFromUp:
         unchanged = MagicMock()
         unchanged.metadata.op = OpType.SAME
 
-        stack_update = pulumi_utils.summarize_up_result(result, [changed, unchanged])
+        refreshed = MagicMock()
+        refreshed.metadata.op = OpType.REFRESH
+
+        stack_update = pulumi_utils.summarize_up_result(
+            result, [refreshed, changed, unchanged]
+        )
 
         assert len(stack_update.changes) == 1
         assert stack_update.changes[0]["operation"] == "update"
