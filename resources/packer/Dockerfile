@@ -4,7 +4,7 @@ ARG PACKER_VERSION=1.16.3
 # renovate: datasource=github-releases depName=hashicorp/packer-plugin-amazon extractVersion=^v(?<version>.+)$
 ARG PACKER_PLUGIN_AMAZON_VERSION=1.8.4
 
-FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS packer-download
+FROM python:3.14-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86 AS packer-download
 ARG PACKER_VERSION
 WORKDIR /tmp/packer
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
@@ -21,7 +21,7 @@ RUN apk add --no-cache curl gnupg && \
     grep " packer_${PACKER_VERSION}_linux_amd64.zip\$" "packer_${PACKER_VERSION}_SHA256SUMS" | sha256sum -c - && \
     unzip "packer_${PACKER_VERSION}_linux_amd64.zip" -d /usr/local/bin/
 
-FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
+FROM python:3.14-alpine@sha256:fc403c2c50f4565c87acd31ec1c134cd3bbd7819a35f3018307515d7ed1f6c86
 
 RUN python3 -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
