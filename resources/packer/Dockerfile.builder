@@ -24,7 +24,7 @@ RUN apk add --no-cache curl gnupg && \
     grep " packer_${PACKER_VERSION}_linux_amd64.zip\$" "packer_${PACKER_VERSION}_SHA256SUMS" | sha256sum -c - && \
     unzip "packer_${PACKER_VERSION}_linux_amd64.zip" -d /usr/local/bin/
 
-FROM mitodl/ol-infrastructure:latest@sha256:c8122dcd1ff6e6f3d4c6415ee8a5e792e20414eb43e35e048bc5b82e642878d7
+FROM mitodl/ol-infrastructure:latest@sha256:f15c85c61c3aa1a262f93bdda6b019c054ef5fbe4d26f9c666a67c46cdcc003e
 
 ENV PYTHONUNBUFFERED=1
 COPY --from=packer-download /usr/local/bin/packer /usr/local/bin/packer
