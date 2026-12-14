@@ -1,6 +1,6 @@
 # MIT ODL provisioner image: uses python:3.14-slim + manually installs Pulumi CLI,
 # kubectl, and AWS CLI. Syncs Python dependencies from mitodl/ol-infrastructure via uv.
-FROM mitodl/ol-infrastructure@sha256:1d8fcb02a6f16441f076e777f22ef1ad53497a657e3b9d533edce33795ac2f95 AS infra
+FROM mitodl/ol-infrastructure@sha256:f15c85c61c3aa1a262f93bdda6b019c054ef5fbe4d26f9c666a67c46cdcc003e AS infra
 
 FROM ghcr.io/astral-sh/uv:latest@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
