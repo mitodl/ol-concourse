@@ -114,11 +114,7 @@ def summarize_up_result(
     # end_time is Optional; an update still in progress has none.
     if summary.start_time and summary.end_time:
         duration = int((summary.end_time - summary.start_time).total_seconds())
-    changed = [
-        serialize_resource_event(evt)
-        for evt in (changes or [])
-        if evt.metadata and evt.metadata.op != OpType.SAME
-    ]
+    changed = _changed_resources(changes or [])
     return StackUpdate(
         version=summary.version,
         result=summary.result,
@@ -128,6 +124,24 @@ def summarize_up_result(
         changes=changed if max_carried_changes == 0 else changed[:max_carried_changes],
         changes_total=len(changed),
     )
+
+
+# Step ops that are not a change to list. A project with `options.refresh:
+# always` emits a refresh step for every resource in the stack. Pulumi's
+# RefreshStep only computes its diff in Apply(), after the pre-event this
+# collects, so a refresh entry never says anything changed. Listing them, one
+# per resource, filled the carried-change cap ahead of the creates and updates
+# the table counted.
+_UNLISTED_OPS = frozenset({OpType.SAME, OpType.REFRESH})
+
+
+def _changed_resources(events: list[ResourcePreEvent]) -> list[dict[str, Any]]:
+    """Serialise the step events worth listing, dropping no-op and refresh steps."""
+    return [
+        serialize_resource_event(evt)
+        for evt in events
+        if evt.metadata and evt.metadata.op not in _UNLISTED_OPS
+    ]
 
 
 def _collect_resource_events() -> tuple[list[ResourcePreEvent], Callable[..., None]]:
@@ -698,11 +712,7 @@ def _run_preview_on_stack(
         on_event=on_event,
     )
 
-    changes = [
-        serialize_resource_event(evt)
-        for evt in resource_events
-        if evt.metadata and evt.metadata.op != OpType.SAME
-    ]
+    changes = _changed_resources(resource_events)
 
     payload = {
         "change_summary": _op_counts(result.change_summary),
