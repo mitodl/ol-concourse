@@ -8,7 +8,7 @@ members = ["pipeline_lib", "resources/*"]
 [dependency-groups]
 prek = ["prek==0.5.12"]
 dev = [
-    "concoursetools>=0.8.0,<0.9",
+    "concoursetools>=0.9,<0.10",
     { include-group = "prek" },
     "ruff>=0.14.0",
     "mypy>=1.0",
