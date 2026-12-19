@@ -51,7 +51,7 @@ from ol_concourse.lib.models.pipeline import (
 # renovate: datasource=docker depName=uv packageName=ghcr.io/astral-sh/uv
 UV_VERSION = "0.13.13"
 # renovate: datasource=docker depName=python
-UV_PYTHON = "3.13"
+UV_PYTHON = "3.15"
 
 UV_IMAGE = AnonymousResource(
     type="registry-image",
