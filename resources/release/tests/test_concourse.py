@@ -376,7 +376,11 @@ def _fix_pr(title: str, author: str, assignees: list[str], events: list) -> Magi
     pr.title = title
     pr.user = _user(author)
     pr.assignees = [_user(a) for a in assignees]
-    pr.as_issue.return_value.get_events.return_value = events
+    nodes = [{"assignee": {"login": e.assignee.login}} for e in events]
+    pr.requester.graphql_query.return_value = (
+        {},
+        {"data": {"node": {"timelineItems": {"nodes": nodes}}}},
+    )
     return pr
 
 

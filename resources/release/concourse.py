@@ -2961,12 +2961,39 @@ def _enrich_with_github(
                 pr = pulls[0]
                 commit["pr_number"] = pr.number
                 commit["pr_title"] = pr.title
-                owners = _fix_owners(repo, pr, identities)
+                try:
+                    owners = _fix_owners(repo, pr, identities)
+                except Exception as exc:
+                    # The fix then stays under its commit author, as before.
+                    owners = []
+                    print(  # noqa: T201
+                        f"Could not read the owners of #{pr.number}: {exc}",
+                        file=sys.stderr,
+                    )
                 if owners:
                     commit["owners"] = owners
         except Exception:  # noqa: S110
             pass
     return commits
+
+
+# Copied from the release bot's security fix owners job (ol-infrastructure,
+# src/ol_infrastructure/applications/release_bot/security_fix_owners.py).
+_ASSIGNED_QUERY = """
+query($id: ID!) {
+  node(id: $id) {
+    ... on PullRequest {
+      timelineItems(itemTypes: [ASSIGNED_EVENT], last: 100) {
+        nodes {
+          ... on AssignedEvent {
+            assignee { ... on User { login } ... on Bot { login } }
+          }
+        }
+      }
+    }
+  }
+}
+"""
 
 
 def _is_renovate_fix(pr: Any) -> bool:
@@ -2998,13 +3025,18 @@ def _fix_owners(
     # GitHub lists assignees in no particular order. The owners job assigns
     # the primary first, so the assignment history gives the order; someone
     # unassigned and assigned again takes the place of their latest assignment.
+    # GraphQL, as the owners job reads it: REST's issue events drop the oldest
+    # events on a Renovate PR that has been rebased hundreds of times.
+    _, data = pr.requester.graphql_query(_ASSIGNED_QUERY, {"id": pr.node_id})
+    nodes = ((data["data"]["node"] or {}).get("timelineItems") or {}).get("nodes")
     latest: dict[str, int] = {}
-    for n, event in enumerate(pr.as_issue().get_events()):
-        assignee = getattr(event, "assignee", None)
-        if event.event == "assigned" and assignee and assignee.login in current:
-            latest[assignee.login] = n
+    for n, item in enumerate(nodes or []):
+        login = (item.get("assignee") or {}).get("login")
+        if login in current:
+            latest[login] = n
     order = sorted(
-        current, key=lambda login: (login not in latest, latest.get(login, 0), login)
+        current,
+        key=lambda login: (login not in latest, latest.get(login, 0), login),
     )
     return [_identity(repo, login, identities) for login in order]
 
