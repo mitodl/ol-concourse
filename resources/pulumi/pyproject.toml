@@ -9,7 +9,7 @@ description = "Concourse resource type for running Pulumi stack deployments"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "concoursetools>=0.8.0,<0.9",
+    "concoursetools>=0.9,<0.10",
     "pulumi>=3.227.0",
 ]
 
