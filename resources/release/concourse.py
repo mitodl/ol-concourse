@@ -2953,6 +2953,7 @@ def _enrich_with_github(
     """
     gh = Github(auth=Auth.Token(access_token))
     repo = gh.get_repo(repository)
+    identities: dict[str, dict[str, str]] = {}
     for commit in commits[:max_commits]:
         try:
             pulls = list(repo.get_commit(commit["sha"]).get_pulls())
@@ -2960,9 +2961,73 @@ def _enrich_with_github(
                 pr = pulls[0]
                 commit["pr_number"] = pr.number
                 commit["pr_title"] = pr.title
+                owners = _fix_owners(repo, pr, identities)
+                if owners:
+                    commit["owners"] = owners
         except Exception:  # noqa: S110
             pass
     return commits
+
+
+def _is_renovate_fix(pr: Any) -> bool:
+    """Return whether *pr* is a Renovate security fix or lock file refresh.
+
+    The same PRs the release bot's security fix owners job assigns
+    (hq#14414). Renovate's semantic commit prefix lowercases the title, so
+    "[SECURITY]" can arrive as "[security]".
+    """
+    title = (pr.title or "").lower()
+    return pr.user.login == "renovate[bot]" and (
+        "[security]" in title or "lock file maintenance" in title
+    )
+
+
+def _fix_owners(
+    repo: Any, pr: Any, identities: dict[str, dict[str, str]]
+) -> list[dict[str, str]]:
+    """Return a Renovate fix's assignees, primary first, as checklist identities.
+
+    Empty for any other PR, or one nobody is assigned to, which then stays
+    under its commit author as before (hq#14415).
+    """
+    if not _is_renovate_fix(pr):
+        return []
+    current = {user.login for user in pr.assignees}
+    if not current:
+        return []
+    # GitHub lists assignees in no particular order. The owners job assigns
+    # the primary first, so the assignment history gives the order; someone
+    # unassigned and assigned again takes the place of their latest assignment.
+    latest: dict[str, int] = {}
+    for n, event in enumerate(pr.as_issue().get_events()):
+        assignee = getattr(event, "assignee", None)
+        if event.event == "assigned" and assignee and assignee.login in current:
+            latest[assignee.login] = n
+    order = sorted(
+        current, key=lambda login: (login not in latest, latest.get(login, 0), login)
+    )
+    return [_identity(repo, login, identities) for login in order]
+
+
+def _identity(
+    repo: Any, login: str, identities: dict[str, dict[str, str]]
+) -> dict[str, str]:
+    """Return *login*'s email and name from their newest commit in *repo*.
+
+    The release bot turns a checklist email into a Slack mention, so an owner
+    is named the way their own commits already are.
+    """
+    if login not in identities:
+        identity = {"email": login, "name": login}
+        # shortcut: an owner with no commits in the repo (a team fallback) is
+        # named by login, which the bot resolves only through
+        # SLACK_USER_OVERRIDES; look the login up some other way if that bites.
+        for commit in repo.get_commits(author=login).get_page(0)[:1]:
+            author = commit.commit.author
+            if author and author.email:
+                identity = {"email": author.email, "name": author.name or login}
+        identities[login] = identity
+    return identities[login]
 
 
 # ---------------------------------------------------------------------------
@@ -3008,6 +3073,10 @@ def _checklist_item_line(commit: dict[str, Any]) -> str:
     """Render one commit as a single checklist item line."""
     sha_short = commit["sha"][:7]
     author = commit["author"]
+    if owners := commit.get("owners"):
+        # Comma-separated, no spaces: the release bot reads everything after
+        # the last " by " as the authors to remind.
+        author = ",".join(owner["email"] for owner in owners)
     if commit.get("pr_number"):
         title = commit.get("pr_title") or commit["message"]
         return f"- [ ] **{title}** (#{commit['pr_number']}) by {author}"
@@ -3029,7 +3098,11 @@ def _build_checklist(version: str, commits: list[dict[str, Any]]) -> str:
     ]
     by_author: dict[str, list[dict[str, Any]]] = {}
     for commit in commits:
-        author_name = commit.get("author_name") or commit["author"]
+        if owners := commit.get("owners"):
+            # A Renovate fix goes under its primary owner, not renovate[bot].
+            author_name = owners[0]["name"]
+        else:
+            author_name = commit.get("author_name") or commit["author"]
         by_author.setdefault(author_name, []).append(commit)
 
     for author_name, author_commits in by_author.items():
