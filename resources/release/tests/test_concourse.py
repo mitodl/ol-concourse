@@ -333,6 +333,110 @@ def test_build_checklist_groups_by_author_name():
     assert "- [ ] `bbb2222` Bob's commit by bob@example.com" in result
 
 
+def test_build_checklist_lists_a_renovate_fix_under_its_owners():
+    """A fix with owners goes under its primary, naming both (hq#14415)."""
+    commits = [
+        {
+            "sha": "abc1234def5",
+            "author": "29139614+renovate[bot]@users.noreply.github.com",
+            "author_name": "renovate[bot]",
+            "message": "Update dependency django [SECURITY]",
+            "pr_number": 4301,
+            "pr_title": "Update dependency django to v5.2.9 [SECURITY]",
+            "owners": [
+                {"email": "alice@example.com", "name": "Alice Author"},
+                {"email": "bob@example.com", "name": "Bob Builder"},
+            ],
+        }
+    ]
+    result = _build_checklist("2026.4.14.1", commits)
+    assert "### Alice Author" in result
+    assert "renovate[bot]" not in result
+    assert (
+        "- [ ] **Update dependency django to v5.2.9 [SECURITY]** (#4301)"
+        " by alice@example.com,bob@example.com"
+    ) in result
+
+
+def _user(login: str) -> MagicMock:
+    user = MagicMock()
+    user.login = login
+    return user
+
+
+def _assigned(login: str) -> MagicMock:
+    event = MagicMock()
+    event.event = "assigned"
+    event.assignee = _user(login)
+    return event
+
+
+def _fix_pr(title: str, author: str, assignees: list[str], events: list) -> MagicMock:
+    pr = MagicMock()
+    pr.title = title
+    pr.user = _user(author)
+    pr.assignees = [_user(a) for a in assignees]
+    nodes = [{"assignee": {"login": e.assignee.login}} for e in events]
+    pr.requester.graphql_query.return_value = (
+        {},
+        {"data": {"node": {"timelineItems": {"nodes": nodes}}}},
+    )
+    return pr
+
+
+def _repo_with_commit_emails(emails: dict[str, tuple[str, str]]) -> MagicMock:
+    def get_commits(author):
+        page = []
+        if author in emails:
+            commit = MagicMock()
+            commit.commit.author.email, commit.commit.author.name = emails[author]
+            page.append(commit)
+        commits = MagicMock()
+        commits.get_page.return_value = page
+        return commits
+
+    repo = MagicMock()
+    repo.get_commits.side_effect = get_commits
+    return repo
+
+
+def test_fix_owners_orders_by_assignment_and_names_by_commit_email():
+    # GitHub lists bob first; bob was assigned second, so alice is primary.
+    pr = _fix_pr(
+        "chore(deps): update dependency django [security]",
+        "renovate[bot]",
+        ["bob", "alice"],
+        [_assigned("alice"), _assigned("bob")],
+    )
+    repo = _repo_with_commit_emails(
+        {"alice": ("alice@example.com", "Alice"), "bob": ("bob@example.com", "Bob")}
+    )
+    assert concourse._fix_owners(repo, pr, {}) == [
+        {"email": "alice@example.com", "name": "Alice"},
+        {"email": "bob@example.com", "name": "Bob"},
+    ]
+
+
+def test_fix_owners_falls_back_to_login_without_commits():
+    pr = _fix_pr("Lock file maintenance", "renovate[bot]", ["carol"], [])
+    repo = _repo_with_commit_emails({})
+    assert concourse._fix_owners(repo, pr, {}) == [{"email": "carol", "name": "carol"}]
+
+
+@pytest.mark.parametrize(
+    ("title", "author", "assignees"),
+    [
+        ("Update dependency react to v19.1.0", "renovate[bot]", ["alice"]),
+        ("Update dependency django [SECURITY]", "alice", ["alice"]),
+        ("Update dependency django [SECURITY]", "renovate[bot]", []),
+    ],
+)
+def test_fix_owners_skips_other_prs(title, author, assignees):
+    """Routine updates, people's PRs and unassigned fixes keep their author."""
+    pr = _fix_pr(title, author, assignees, [_assigned(a) for a in assignees])
+    assert concourse._fix_owners(_repo_with_commit_emails({}), pr, {}) == []
+
+
 def test_build_checklist_falls_back_to_email_without_author_name():
     """A commit dict with no author_name groups under its raw email instead."""
     commits = [
