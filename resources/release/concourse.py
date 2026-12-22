@@ -2571,6 +2571,13 @@ def _already_picked(
     copies.  So limiting the search to those commits misses no copy, and the
     search stays small, typically the picks of the hotfixes since that
     commit.  A trailer naming a commit outside the range changes nothing.
+
+    A merge on the range's first-parent line whose merged branch was picked
+    commit by commit counts as picked too.  That is a PR merged without
+    squashing whose own commits were hotfixed: the release lists such a PR as
+    its merge commit alone, so leaving the merge in would put an empty item
+    for the shipped PR in the next release and mention its author again.  A
+    merge that brought in any unpicked commit stays.
     """
     if not since_ref:
         return frozenset()
@@ -2602,7 +2609,51 @@ def _already_picked(
                     env=env,
                 ).split()
             )
+    if not picked:
+        return frozenset()
+    merges = _run(
+        [
+            "git",
+            "rev-list",
+            "--first-parent",
+            "--merges",
+            "--parents",
+            f"{since_ref}..{until_ref}",
+        ],
+        cwd=repo_path,
+        env=env,
+    ).splitlines()
+    if not merges:
+        return frozenset(picked)
+    # On a shallow clone, a branch reaching past the boundary shows only its
+    # visible commits, so the merge could drop out for a picked part of it.
+    # The boundary commits are the visible ends of such a branch: keep any merge
+    # that brought one in.
+    boundary = _shallow_boundary(repo_path, env=env)
+    for entry in merges:
+        sha, *parents = entry.split()
+        if sha in picked:
+            continue
+        # What the merge brought in, less what since_ref already shipped.
+        merged = set(
+            _run(
+                ["git", "rev-list", sha, f"^{parents[0]}", f"^{since_ref}"],
+                cwd=repo_path,
+                env=env,
+            ).split()
+        ) - {sha}
+        if merged and merged <= picked and not merged & boundary:
+            picked.add(sha)
     return frozenset(picked)
+
+
+def _shallow_boundary(repo_path: Path, *, env: dict[str, str]) -> frozenset[str]:
+    """Return the commits a shallow clone stops at, or nothing for a full one."""
+    git_dir = _run(["git", "rev-parse", "--git-dir"], cwd=repo_path, env=env).strip()
+    shallow = (repo_path / git_dir) / "shallow"
+    if not shallow.is_file():
+        return frozenset()
+    return frozenset(shallow.read_text().split())
 
 
 def _commit_info_all(
