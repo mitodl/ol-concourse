@@ -2609,6 +2609,8 @@ def _already_picked(
                     env=env,
                 ).split()
             )
+    if not picked:
+        return frozenset()
     merges = _run(
         [
             "git",
@@ -2621,18 +2623,37 @@ def _already_picked(
         cwd=repo_path,
         env=env,
     ).splitlines()
+    if not merges:
+        return frozenset(picked)
+    # On a shallow clone, a branch reaching past the boundary shows only its
+    # visible commits, so the merge could drop out for a picked part of it.
+    # The boundary commits are the visible ends of such a branch: keep any merge
+    # that brought one in.
+    boundary = _shallow_boundary(repo_path, env=env)
     for entry in merges:
         sha, *parents = entry.split()
         if sha in picked:
             continue
+        # What the merge brought in, less what since_ref already shipped.
         merged = set(
             _run(
-                ["git", "rev-list", f"{parents[0]}..{sha}"], cwd=repo_path, env=env
+                ["git", "rev-list", sha, f"^{parents[0]}", f"^{since_ref}"],
+                cwd=repo_path,
+                env=env,
             ).split()
         ) - {sha}
-        if merged and merged <= picked:
+        if merged and merged <= picked and not merged & boundary:
             picked.add(sha)
     return frozenset(picked)
+
+
+def _shallow_boundary(repo_path: Path, *, env: dict[str, str]) -> frozenset[str]:
+    """Return the commits a shallow clone stops at, or nothing for a full one."""
+    git_dir = _run(["git", "rev-parse", "--git-dir"], cwd=repo_path, env=env).strip()
+    shallow = (repo_path / git_dir) / "shallow"
+    if not shallow.is_file():
+        return frozenset()
+    return frozenset(shallow.read_text().split())
 
 
 def _commit_info_all(

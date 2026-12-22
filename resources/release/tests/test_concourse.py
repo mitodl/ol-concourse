@@ -1922,6 +1922,45 @@ def test_the_release_after_a_hotfix_of_a_branch_commit_leaves_out_its_merge(
     ]
 
 
+def test_a_merge_reaching_past_a_shallow_boundary_is_still_listed(
+    tmp_path, git_isolated
+):
+    """Commits hidden by a shallow clone may be unpicked, so the merge stays."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q")
+    _commit(origin, "Start", **{"a.txt": "0\n"})
+    _git(origin, "tag", "base")
+    _git(origin, "checkout", "-q", "-b", "pr")
+    hidden = _commit(origin, "Old branch work", **{"b.txt": "1\n"})
+    visible = _commit(origin, "Branch tip", **{"c.txt": "2\n"})
+    _git(origin, "checkout", "-q", "main")
+    _commit(origin, "Main work", **{"d.txt": "3\n"})
+    _git(origin, "merge", "-q", "--no-ff", "pr", "-m", "Merge pull request #9")
+    merge = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "checkout", "-q", "-b", "hotfix", "base")
+    _git(origin, "cherry-pick", "-x", visible)
+    _git(origin, "tag", "since")
+    _git(origin, "checkout", "-q", "main")
+    _git(origin, "merge", "-q", "--no-ff", "since", "-m", "Merge releases/2026.9.10.1")
+
+    full = concourse._already_picked(origin, "since", "main", env=dict(os.environ))
+    assert merge not in full, "one branch commit was not picked"
+    assert hidden not in full
+
+    shallow = tmp_path / "shallow"
+    _git(tmp_path, "clone", "-q", "--no-local", f"file://{origin}", str(shallow))
+    # Cut the clone at the branch tip, so the unpicked commit below it is hidden.
+    (shallow / ".git" / "shallow").write_text(f"{visible}\n")
+    _git(shallow, "fetch", "-q", "origin", "+refs/tags/*:refs/tags/*")
+
+    picked = concourse._already_picked(
+        shallow, "since", "origin/main", env=dict(os.environ)
+    )
+
+    assert merge not in picked
+
+
 def test_a_merge_that_brought_in_unpicked_work_is_still_listed(
     tmp_path, world, in_production
 ):
