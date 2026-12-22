@@ -1891,6 +1891,63 @@ def test_the_release_after_a_hotfix_of_a_merge_still_lists_unpicked_work(
     ]
 
 
+def test_the_release_after_a_hotfix_of_a_branch_commit_leaves_out_its_merge(
+    tmp_path, world, in_production
+):
+    """A PR merged without squashing, hotfixed by its commit, is not listed again.
+
+    Regression: ol-analytics-api PR #179 was merged with a merge commit, and
+    `/doof hotfix` was given the PR's own commit. The pick left that commit out
+    of the next release, but not the merge commit around it, so the release
+    after the hotfix listed an empty "Merge pull request #179" and mentioned
+    its author again.
+    """
+    _git(world.dev, "pull", "-q", "--no-rebase", "origin", "main")
+    _git(world.dev, "checkout", "-q", "-b", "pr")
+    branch_commit = _commit(world.dev, "Fix on a branch", **{"patch.txt": "fixed\n"})
+    _git(world.dev, "checkout", "-q", "main")
+    _git(world.dev, "merge", "-q", "--no-ff", "pr", "-m", "Merge pull request #9")
+    _git(world.dev, "push", "-q", "origin", "main")
+    _put(_workspace(tmp_path, world.origin), commit_hash=branch_commit)
+    _put(_workspace(tmp_path, world.origin), action="finish")
+
+    version = _check(world)
+
+    assert version.commit_count == "3"
+    commits = json.loads((_get(tmp_path, world, version) / "commits.json").read_text())
+    assert _subjects(commits) == [
+        "More unreleased work",
+        "Fix the bug",
+        "Unreleased feature",
+    ]
+
+
+def test_a_merge_that_brought_in_unpicked_work_is_still_listed(
+    tmp_path, world, in_production
+):
+    """Only a merge whose whole branch was picked is left out.
+
+    The checklist lists a PR merged with a merge commit as that merge alone, so
+    the merge has to stay while any commit it brought in is unreleased.
+    """
+    _git(world.dev, "pull", "-q", "--no-rebase", "origin", "main")
+    _git(world.dev, "checkout", "-q", "-b", "pr")
+    picked = _commit(world.dev, "Fix on a branch", **{"patch.txt": "fixed\n"})
+    _commit(world.dev, "Follow-up on the branch", **{"patch2.txt": "more\n"})
+    _git(world.dev, "checkout", "-q", "main")
+    _git(world.dev, "merge", "-q", "--no-ff", "pr", "-m", "Merge pull request #9")
+    _git(world.dev, "push", "-q", "origin", "main")
+    _put(_workspace(tmp_path, world.origin), commit_hash=picked)
+    _put(_workspace(tmp_path, world.origin), action="finish")
+
+    version = _check(world)
+
+    commits = json.loads((_get(tmp_path, world, version) / "commits.json").read_text())
+    assert "Merge pull request #9" in _subjects(commits)
+    # The merge and the unpicked follow-up; the picked commit is not counted.
+    assert version.commit_count == "5"
+
+
 def test_finishing_a_hotfix_matches_consumed_paths_literally(
     tmp_path, world, in_production
 ):

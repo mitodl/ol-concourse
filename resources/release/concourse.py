@@ -2571,6 +2571,13 @@ def _already_picked(
     copies.  So limiting the search to those commits misses no copy, and the
     search stays small, typically the picks of the hotfixes since that
     commit.  A trailer naming a commit outside the range changes nothing.
+
+    A merge on the range's first-parent line whose merged branch was picked
+    commit by commit counts as picked too.  That is a PR merged without
+    squashing whose own commits were hotfixed: the release lists such a PR as
+    its merge commit alone, so leaving the merge in would put an empty item
+    for the shipped PR in the next release and mention its author again.  A
+    merge that brought in any unpicked commit stays.
     """
     if not since_ref:
         return frozenset()
@@ -2602,6 +2609,29 @@ def _already_picked(
                     env=env,
                 ).split()
             )
+    merges = _run(
+        [
+            "git",
+            "rev-list",
+            "--first-parent",
+            "--merges",
+            "--parents",
+            f"{since_ref}..{until_ref}",
+        ],
+        cwd=repo_path,
+        env=env,
+    ).splitlines()
+    for entry in merges:
+        sha, *parents = entry.split()
+        if sha in picked:
+            continue
+        merged = set(
+            _run(
+                ["git", "rev-list", f"{parents[0]}..{sha}"], cwd=repo_path, env=env
+            ).split()
+        ) - {sha}
+        if merged and merged <= picked:
+            picked.add(sha)
     return frozenset(picked)
 
 
