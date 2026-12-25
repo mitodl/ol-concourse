@@ -7,7 +7,7 @@ ARG PACKER_VERSION=1.16.3
 # renovate: datasource=github-releases depName=hashicorp/packer-plugin-amazon extractVersion=^v(?<version>.+)$
 ARG PACKER_PLUGIN_AMAZON_VERSION=1.8.4
 
-FROM python:3.14-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67 AS packer-download
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b AS packer-download
 ARG PACKER_VERSION
 WORKDIR /tmp/packer
 SHELL ["/bin/ash", "-eo", "pipefail", "-c"]
