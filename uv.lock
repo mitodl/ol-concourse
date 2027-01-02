@@ -24,7 +24,7 @@ constraints = [{ name = "certifi", specifier = ">=2026.10.19" }]
 
 [manifest.dependency-groups]
 dev = [
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "mypy", specifier = ">=1.0" },
     { name = "prek", specifier = "==0.5.12" },
     { name = "pytest", specifier = ">=9.0.3,<10" },
@@ -315,11 +315,11 @@ wheels = [
 
 [[package]]
 name = "concoursetools"
-version = "0.8.1"
+version = "0.9.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/47/ca/bd699745797f3b3bcfaab43ab98542279a9ec886069389a7182108a18880/concoursetools-0.8.1.tar.gz", hash = "sha256:c4fd328325db61ff5a006ba0cbc4b545a01e52a9972b12542b86a77d193987a6", size = 63391, upload-time = "2025-10-07T08:43:31.497Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d8/a4/dab86fca49a7cb6011e97653a03895608f8e3df241f2f8755ffd26eff4d4/concoursetools-0.9.0.tar.gz", hash = "sha256:f25be6af465e287950d2b31e08bc63a0a864bd30d1c2e672a966df085ed87bc4", size = 64449, upload-time = "2026-11-24T11:37:30.988Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/59/4e/08c68640003baa484bd2d91c4e9f7986705e720417f22e2f319435fb4c90/concoursetools-0.8.1-py3-none-any.whl", hash = "sha256:5768da9895b65121c6102e4a6523e5d0506d2d0b52147e988ec018093288712d", size = 51201, upload-time = "2025-10-07T08:43:30.169Z" },
+    { url = "https://files.pythonhosted.org/packages/46/b0/fec16e80870f4654760082497f54e68f04ebbcf30f1d9cd4a6fb6dbac648/concoursetools-0.9.0-py3-none-any.whl", hash = "sha256:2765f0b22bb53d45f6a43a3ac158f5f4d44906449954ceb3e6362eed3fa9c429", size = 51583, upload-time = "2026-11-24T11:37:29.871Z" },
 ]
 
 [[package]]
@@ -850,7 +850,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "fastly", specifier = ">=15,<16" },
 ]
 
@@ -879,7 +879,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "pygithub", specifier = ">=2.0.0,<3" },
 ]
 
@@ -908,7 +908,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "pygithub", specifier = ">=2.0.0,<3" },
 ]
 
@@ -939,7 +939,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "requests", specifier = ">=2.32.0" },
     { name = "semver", specifier = ">=3.2.0,<4" },
 ]
@@ -965,7 +965,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "concoursetools", specifier = ">=0.8.0,<0.9" }]
+requires-dist = [{ name = "concoursetools", specifier = ">=0.9,<0.10" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.0.3,<10" }]
@@ -986,7 +986,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "pulumi", specifier = ">=3.227.0" },
 ]
 
@@ -1015,7 +1015,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "packaging", specifier = ">=24.0" },
     { name = "requests", specifier = ">=2.32.0" },
     { name = "twine", specifier = ">=6.0.0" },
@@ -1047,7 +1047,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "concoursetools", specifier = ">=0.8.0,<0.9" },
+    { name = "concoursetools", specifier = ">=0.9,<0.10" },
     { name = "pygithub", specifier = ">=2.0.0,<3" },
 ]
 

@@ -8,7 +8,7 @@ readme = "README.md"
 license = "BSD-3-Clause"
 dependencies = [
     "certifi>=2026.10.19",
-    "concoursetools>=0.8.0,<0.9",
+    "concoursetools>=0.9,<0.10",
     "requests>=2.32.0",
     "semver>=3.2.0,<4",
 ]

@@ -7,7 +7,7 @@ requires-python = ">=3.13"
 readme = "README.md"
 license = "BSD-3-Clause"
 # No external Python runtime deps — stdlib + concoursetools only
-dependencies = ["concoursetools>=0.8.0,<0.9"]
+dependencies = ["concoursetools>=0.9,<0.10"]
 
 [dependency-groups]
 dev = [
